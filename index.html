@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>3D 同人場模擬器 - 最終穩定修正版</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background: #1a1a1a; }
+        #ui-container {
+            position: absolute; top: 0; left: 0; width: 300px; height: 100vh;
+            padding: 15px; box-sizing: border-box; background: rgba(255, 255, 255, 0.95);
+            z-index: 999; overflow-y: auto; pointer-events: auto; box-shadow: 2px 0 10px rgba(0,0,0,0.5);
+        }
+        h3 { margin: 15px 0 10px; font-size: 16px; border-bottom: 2px solid #4a90e2; padding-bottom: 5px; }
+        .group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 15px; }
+        .label { font-size: 12px; font-weight: bold; color: #555; }
+        button { padding: 10px; cursor: pointer; background: #4a90e2; color: white; border: none; border-radius: 5px; font-size: 13px; text-align: center; }
+        button:hover { background: #357abd; }
+        .special-btn { background: #8e44ad; font-weight: bold; }
+        .edit-panel { background: #e9ecef; padding: 10px; border-radius: 8px; display: none; margin-top: 10px; border-left: 4px solid #4a90e2; }
+        .size-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin: 10px 0; }
+        .size-grid input { width: 100%; padding: 5px; box-sizing: border-box; font-size: 12px; }
+        .checkbox-group { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #333; margin-bottom: 5px; }
+        input[type="color"] { width: 100%; height: 35px; cursor: pointer; border: 1px solid #ddd; margin: 5px 0; }
+        .step-control { background: #fff; padding: 10px; border-radius: 5px; margin-top: 10px; display: none; }
+    </style>
+</head>
+<body>
+
+<div id="ui-container">
+    <button style="background:#666; width:100%;" onclick="undo()">↩ 復原上一步 (Ctrl+Z)</button>
+
+    <h3>視角控制</h3>
+    <div class="group">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+            <button onclick="setCameraView('top')">俯視圖</button>
+            <button onclick="setCameraView('front')">正面圖</button>
+            <button onclick="setCameraView('default')">恢復3D</button>
+        </div>
+    </div>
+
+    <h3>新增組件</h3>
+    <div class="group">
+        <button class="special-btn" onclick="document.getElementById('imgIn').click()">✨ 新增去背圖片立牌</button>
+        <input type="file" id="imgIn" hidden accept="image/*" onchange="createImageModel(event)">
+        <button onclick="createTable('攤位桌', 90, 90, 100)">新增攤位桌</button>
+        <button onclick="createMeshGrid('網架', 35, 35, 2)">新增網架</button>
+        <button onclick="createSteps('階梯架', 30, 25, 20, 3)">新增階梯架</button>
+        <button onclick="createDisplayBoard('展示板', 45, 60, 2)">新增展示板</button>
+        <button onclick="createPegboard('洞洞板', 30, 35, 2)">新增洞洞板</button>
+        <button style="background:#555" onclick="unlockAll()">🔓 解除所有鎖定</button>
+    </div>
+
+    <div id="edit-panel" class="edit-panel">
+        <div class="label" id="target-name">已選中：無</div>
+        <div class="checkbox-group" style="margin-top:10px;">
+            <input type="checkbox" id="enableSnap" checked onchange="toggleSnap()"> <label for="enableSnap"><b>開啟自動對齊 (5cm)</b></label>
+        </div>
+        <div id="step-ui" class="step-control">
+            <div class="label">階梯數量調整</div>
+            <input type="number" id="stepCount" min="1" max="10" value="3" onchange="applyStepChange()" style="width:100%; padding:5px;">
+        </div>
+        <button style="background:#f39c12; width:100%; margin:10px 0;" onclick="toggleLock()">🔒 鎖定此物件</button>
+        <div class="label">變換模式</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:10px;">
+            <button onclick="setControlMode('translate')">移動</button>
+            <button onclick="setControlMode('rotate')">旋轉</button>
+        </div>
+        <div class="label">尺寸調整 (cm)</div>
+        <div class="size-grid">
+            <input type="number" id="inpX" onchange="applySizeChange()">
+            <input type="number" id="inpY" onchange="applySizeChange()">
+            <input type="number" id="inpZ" onchange="applySizeChange()">
+        </div>
+        <div class="checkbox-group"><input type="checkbox" id="lockRatio" checked> 鎖定比例</div>
+        <div class="label" style="margin-top:10px;">顏色</div>
+        <input type="color" id="colorPicker" oninput="applyColor(this.value)">
+        <button style="background:#e67e22; width:100%; margin-top:10px;" onclick="alignToSurface()">⬇️ 對齊下方表面</button>
+        <button style="background:#27ae60; width:100%; margin-top:5px;" onclick="duplicateObject()">複製物件</button>
+        <button style="background:#dc3545; width:100%; margin-top:15px;" onclick="removeObj()">🗑 刪除物件</button>
+    </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TransformControls.js"></script>
+
+<script>
+    let scene, camera, renderer, orbit, transform;
+    let selectableObjects = [];
+    let currentSelected = null;
+    let historyStack = [];
+
+    init();
+    animate();
+
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x222222);
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 5000);
+        camera.position.set(300, 300, 300);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const light = new THREE.DirectionalLight(0xffffff, 0.5);
+        light.position.set(200, 500, 200);
+        scene.add(light);
+
+        scene.add(new THREE.GridHelper(1000, 20, 0x444444, 0x333333));
+
+        orbit = new THREE.OrbitControls(camera, renderer.domElement);
+        orbit.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+
+        transform = new THREE.TransformControls(camera, renderer.domElement);
+        transform.setSpace("world"); 
+        toggleSnap();
+        
+        transform.addEventListener('dragging-changed', (e) => orbit.enabled = !e.value);
+        transform.addEventListener('mouseUp', () => { updateUI(); saveState(); });
+        scene.add(transform);
+
+        window.addEventListener('pointerdown', handleDown);
+        window.addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === 'z') undo(); });
+        window.addEventListener('resize', onWindowResize);
+        saveState();
+    }
+
+    // --- 強化恢復系統 ---
+    function saveState() {
+        const s = selectableObjects.map(o => ({
+            type: o.userData.type,
+            name: o.userData.name,
+            base: o.userData.baseSize,
+            stepCount: o.userData.stepCount,
+            pos: o.position.clone(),
+            rot: {x: o.rotation.x, y: o.rotation.y, z: o.rotation.z},
+            sca: o.scale.clone(),
+            locked: o.userData.locked,
+            color: o.userData.color || "#ffffff",
+            imgUrl: o.userData.imgUrl
+        }));
+        historyStack.push(JSON.stringify(s));
+        if (historyStack.length > 50) historyStack.shift();
+    }
+
+    function undo() {
+        if (historyStack.length <= 1) return;
+        historyStack.pop();
+        const prev = JSON.parse(historyStack[historyStack.length - 1]);
+        
+        selectableObjects.forEach(o => scene.remove(o));
+        selectableObjects = [];
+        deselect();
+
+        prev.forEach(d => {
+            if (d.type === 'image') {
+                if (d.imgUrl) {
+                    new THREE.TextureLoader().load(d.imgUrl, (tex) => {
+                        const obj = buildImageModel(tex, d.imgUrl, d.base.w, d.base.h, d.base.z, true);
+                        restoreTransform(obj, d);
+                    });
+                }
+            } else {
+                if (d.type === 'table') createTable(d.name, d.base.w, d.base.z, d.base.h, true);
+                else if (d.type === 'steps') createSteps(d.name, d.base.w, d.base.h, d.base.z, d.stepCount, true);
+                else if (d.type === 'grid') createMeshGrid(d.name, d.base.w, d.base.h, d.base.z, true);
+                else if (d.type === 'board') createDisplayBoard(d.name, d.base.w, d.base.h, d.base.z, true);
+                else if (d.type === 'pegboard') createPegboard(d.name, d.base.w, d.base.h, d.base.z, true);
+                
+                let t = selectableObjects[selectableObjects.length - 1];
+                if(t) restoreTransform(t, d);
+            }
+        });
+    }
+
+    function restoreTransform(obj, data) {
+        obj.position.copy(data.pos);
+        obj.rotation.set(data.rot.x, data.rot.y, data.rot.z);
+        obj.scale.copy(data.sca);
+        obj.userData.locked = data.locked;
+        if (data.color) applyColor(data.color, obj);
+        if (data.type === 'pegboard' && obj.material[4] && obj.material[4].map) {
+            obj.material[4].map.repeat.set((data.base.w * data.sca.x) / 10, (data.base.h * data.sca.y) / 10);
+        }
+    }
+
+    // --- 圖片模型修正版 ---
+    function createImageModel(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const base64 = event.target.result;
+            new THREE.TextureLoader().load(base64, (tex) => {
+                const r = tex.image.width / tex.image.height;
+                buildImageModel(tex, base64, 40 * r, 40, 0.8, false);
+            });
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function buildImageModel(tex, dataStr, w, h, d, isUndo) {
+        const frontMat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.5, side: THREE.FrontSide });
+        const backTex = tex.clone(); backTex.wrapS = THREE.RepeatWrapping; backTex.repeat.x = -1; backTex.needsUpdate = true;
+        const backMat = new THREE.MeshStandardMaterial({ map: backTex, transparent: true, alphaTest: 0.5, side: THREE.FrontSide });
+        const sideMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 });
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [sideMat, sideMat, sideMat, sideMat, frontMat, backMat]);
+        finish(mesh, "圖片立牌", 'image', w, h, d, isUndo);
+        mesh.userData.imgUrl = dataStr;
+        return mesh;
+    }
+
+    // --- 基礎生成函數 ---
+    function finish(obj, name, type, w, h, z, isUndo) {
+        obj.userData = { name, type, baseSize: {w, h, z}, locked: false };
+        scene.add(obj);
+        selectableObjects.push(obj);
+        if (!isUndo) { select(obj); saveState(); }
+    }
+
+    function createTable(name, w, d, h, isUndo) {
+        const group = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+        const top = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), mat);
+        top.position.y = h; group.add(top);
+        [[1,1],[1,-1],[-1,1],[-1,-1]].forEach(o => {
+            const leg = new THREE.Mesh(new THREE.BoxGeometry(3, h, 3), mat);
+            leg.position.set((w/2-4)*o[0], h/2, (d/2-4)*o[1]); group.add(leg);
+        });
+        finish(group, name, 'table', w, h, d, isUndo);
+    }
+
+    function createSteps(name, w, h, d, count = 3, isUndo = false) {
+        const group = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 });
+        const sh = h / count, sd = d / count;
+        for(let i = 0; i < count; i++) {
+            const stepH = sh * (i + 1);
+            const step = new THREE.Mesh(new THREE.BoxGeometry(w, stepH, sd), mat);
+            step.position.set(0, stepH / 2, -d / 2 + (sd * i) + sd / 2);
+            group.add(step);
+        }
+        finish(group, name, 'steps', w, h, d, isUndo);
+        group.userData.stepCount = count;
+    }
+
+    function createMeshGrid(name, w, h, d, isUndo) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: 0xffffff, wireframe: true }));
+        mesh.position.y = 150; finish(mesh, name, 'grid', w, h, d, isUndo);
+    }
+
+    function createPegboard(name, w, h, d, isUndo) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 128; canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#f0f0f0'; ctx.fillRect(0,0,128,128); ctx.fillStyle = '#333';
+        for(let x=16; x<128; x+=32) for(let y=16; y<128; y+=32) { ctx.beginPath(); ctx.arc(x,y,6,0,Math.PI*2); ctx.fill(); }
+        const tex = new THREE.CanvasTexture(canvas); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(w/10, h/10);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), [new THREE.MeshStandardMaterial({color:0xdddddd}),new THREE.MeshStandardMaterial({color:0xdddddd}),new THREE.MeshStandardMaterial({color:0xdddddd}),new THREE.MeshStandardMaterial({color:0xdddddd}),new THREE.MeshStandardMaterial({map:tex}),new THREE.MeshStandardMaterial({map:tex})]);
+        mesh.position.y = 150; finish(mesh, name, 'pegboard', w, h, d, isUndo);
+    }
+
+    function createDisplayBoard(name, w, h, d, isUndo) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
+        mesh.position.y = 150; finish(mesh, name, 'board', w, h, d, isUndo);
+    }
+
+    // --- UI 控制 ---
+    function select(obj) {
+        currentSelected = obj; transform.attach(obj);
+        document.getElementById('edit-panel').style.display = 'block';
+        document.getElementById('target-name').innerText = "已選中：" + obj.userData.name;
+        document.getElementById('step-ui').style.display = (obj.userData.type === 'steps') ? 'block' : 'none';
+        if (obj.userData.type === 'steps') document.getElementById('stepCount').value = obj.userData.stepCount;
+        updateUI();
+        if(obj.isMesh && obj.material.color) document.getElementById('colorPicker').value = "#" + obj.material.color.getHexString();
+    }
+
+    function deselect() { transform.detach(); currentSelected = null; document.getElementById('edit-panel').style.display = 'none'; }
+    function toggleSnap() { const isSnap = document.getElementById('enableSnap').checked; transform.setTranslationSnap(isSnap ? 5 : null); transform.setRotationSnap(isSnap ? THREE.MathUtils.degToRad(45) : null); }
+    function setControlMode(m) { transform.setMode(m); }
+    function toggleLock() { if(currentSelected) { currentSelected.userData.locked = true; deselect(); saveState(); } }
+    function unlockAll() { selectableObjects.forEach(o => o.userData.locked = false); saveState(); }
+    function setCameraView(v) { orbit.reset(); if(v==='top') camera.position.set(0,500,0); else if(v==='front') camera.position.set(0,100,500); else camera.position.set(300,300,300); orbit.update(); }
+    function alignToSurface() { if (!currentSelected) return; saveState(); const ray = new THREE.Raycaster(); const origin = currentSelected.position.clone(); origin.y += 5; ray.set(origin, new THREE.Vector3(0, -1, 0)); const hits = ray.intersectObjects(selectableObjects.filter(o => o !== currentSelected), true); const box = new THREE.Box3().setFromObject(currentSelected); const heightOffset = currentSelected.position.y - box.min.y; if (hits.length > 0) currentSelected.position.y = hits[0].point.y + heightOffset; else currentSelected.position.y = heightOffset; }
+    function duplicateObject() { if(!currentSelected) return; saveState(); const c=currentSelected.clone(); c.position.x+=10; c.userData = JSON.parse(JSON.stringify(currentSelected.userData)); scene.add(c); selectableObjects.push(c); select(c); }
+    function removeObj() { if(currentSelected){ saveState(); scene.remove(currentSelected); selectableObjects=selectableObjects.filter(o=>o!==currentSelected); deselect(); } }
+    function onWindowResize() { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); }
+    function animate() { requestAnimationFrame(animate); renderer.render(scene, camera); }
+    function updateUI() { if (!currentSelected) return; const b = currentSelected.userData.baseSize; document.getElementById('inpX').value = (b.w * currentSelected.scale.x).toFixed(1); document.getElementById('inpY').value = (b.h * currentSelected.scale.y).toFixed(1); document.getElementById('inpZ').value = (b.z * currentSelected.scale.z).toFixed(1); }
+    function applyStepChange() { if (!currentSelected || currentSelected.userData.type !== 'steps') return; saveState(); const newCount = parseInt(document.getElementById('stepCount').value); const b = currentSelected.userData.baseSize; const color = currentSelected.userData.color || "#ffffff"; const pos = currentSelected.position.clone(), rot = currentSelected.rotation.clone(), sca = currentSelected.scale.clone(); scene.remove(currentSelected); selectableObjects = selectableObjects.filter(o => o !== currentSelected); createSteps(currentSelected.userData.name, b.w, b.h, b.z, newCount, false); const t = selectableObjects[selectableObjects.length - 1]; t.position.copy(pos); t.rotation.copy(rot); t.scale.copy(sca); applyColor(color, t); select(t); }
+    function applySizeChange() { if (!currentSelected) return; saveState(); const nx = parseFloat(document.getElementById('inpX').value), ny = parseFloat(document.getElementById('inpY').value), nz = parseFloat(document.getElementById('inpZ').value); const b = currentSelected.userData.baseSize; if (document.getElementById('lockRatio').checked) { const r = nx / (b.w * currentSelected.scale.x); currentSelected.scale.multiplyScalar(r); } else { currentSelected.scale.set(nx/b.w, ny/b.h, nz/b.z); } if (currentSelected.userData.type === 'pegboard') { const actualW = b.w * currentSelected.scale.x, actualH = b.h * currentSelected.scale.y; currentSelected.material[4].map.repeat.set(actualW / 10, actualH / 10); } updateUI(); }
+    function applyColor(hex, target) { const obj = target || currentSelected; if (obj) { obj.userData.color = hex; obj.traverse(c => { if (c.isMesh) c.material.color.set(hex); }); } }
+    function handleDown(e) { if (e.button !== 0 || transform.axis !== null || e.clientX < 300) return; const mouse = new THREE.Vector2((e.clientX/window.innerWidth)*2-1, -(e.clientY/window.innerHeight)*2+1); const ray = new THREE.Raycaster(); ray.setFromCamera(mouse, camera); const hits = ray.intersectObjects(selectableObjects.filter(o => !o.userData.locked), true); if (hits.length > 0) { let t = hits[0].object; while(t.parent && t.parent.type === 'Group') t = t.parent; select(t); } else { deselect(); } }
+</script>
+</body>
+</html>
